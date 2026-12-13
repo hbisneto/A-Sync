@@ -9,20 +9,18 @@
 </head>
 <body>
   <div class="app">
-    <!-- Header -->
     <header class="header">
       <div class="logo">
         <span class="logo-icon">⚡</span>
         <span class="logo-text">A-Sync</span>
       </div>
-      <button id="btn-refresh" class="btn btn-ghost" title="Atualizar dispositivos">
-        ↻
-      </button>
+      <div class="header-actions">
+        <button id="btn-settings" class="btn btn-ghost" title="Configurações">⚙</button>
+        <button id="btn-refresh" class="btn btn-ghost" title="Atualizar dispositivos">↻</button>
+      </div>
     </header>
 
-    <!-- Main content -->
     <main class="main">
-      <!-- Device card -->
       <section class="card device-card" id="device-section">
         <div class="device-empty" id="device-empty">
           <div class="device-icon-placeholder">📱</div>
@@ -43,13 +41,15 @@
         </div>
       </section>
 
-      <!-- Sync controls -->
       <section class="card controls-card">
-        <div class="field">
+        <div class="field" id="field-remote-path">
           <label>Pasta no Android</label>
           <div class="input-row">
             <input type="text" id="remote-path" value="/sdcard/DCIM/Camera" placeholder="/sdcard/..." />
           </div>
+          <p class="field-hint" id="auto-sync-hint" class="hidden">
+            Modo automático ativo: será sincronizado todo o armazenamento interno (/sdcard).
+          </p>
         </div>
 
         <div class="field">
@@ -67,7 +67,6 @@
         </div>
       </section>
 
-      <!-- Log -->
       <section class="card log-card">
         <div class="log-header">
           <h3>Log</h3>
@@ -76,6 +75,31 @@
         <div class="log" id="log"></div>
       </section>
     </main>
+  </div>
+
+  <!-- Modal de Configurações -->
+  <div class="modal-overlay hidden" id="settings-modal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>Configurações</h2>
+        <button id="btn-close-settings" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-item">
+          <div class="setting-text">
+            <strong>Sincronizar tudo automaticamente</strong>
+            <p>Quando ativado, o A-Sync copia todo o armazenamento interno do Android (/sdcard) sem permitir escolher pastas ou arquivos.</p>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="setting-auto-sync" />
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-save-settings" class="btn btn-primary">Salvar</button>
+      </div>
+    </div>
   </div>
 
   <script src="renderer.js"></script>

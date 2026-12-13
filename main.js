@@ -7,14 +7,11 @@ const crypto = require('crypto');
 let mainWindow;
 
 function getAdbPath() {
-  // Em desenvolvimento
   const devPath = path.join(__dirname, 'platform-tools', 'adb');
-  // No app empacotado
   const prodPath = path.join(process.resourcesPath, 'platform-tools', 'adb');
-
   if (fs.existsSync(devPath)) return devPath;
   if (fs.existsSync(prodPath)) return prodPath;
-  return 'adb'; // fallback pro PATH do sistema
+  return 'adb';
 }
 
 function runAdb(args) {
@@ -28,6 +25,31 @@ function runAdb(args) {
       resolve(stdout.trim());
     });
   });
+}
+
+// ========== Settings ==========
+function getConfigPath() {
+  return path.join(app.getPath('userData'), 'config.json');
+}
+
+function loadConfig() {
+  const defaults = {
+    autoSyncAll: false,           // sincroniza Internal Storage inteira
+    defaultRemotePath: '/sdcard/DCIM/Camera'
+  };
+  try {
+    const p = getConfigPath();
+    if (fs.existsSync(p)) {
+      return { ...defaults, ...JSON.parse(fs.readFileSync(p, 'utf8')) };
+    }
+  } catch (_) {}
+  return defaults;
+}
+
+function saveConfig(config) {
+  const p = getConfigPath();
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, JSON.stringify(config, null, 2), 'utf8');
 }
 
 function createWindow() {
@@ -48,7 +70,6 @@ function createWindow() {
 
   mainWindow.loadFile(path.join(__dirname, 'src', 'index.html'));
 
-  // Abre DevTools em desenvolvimento
   if (!app.isPackaged) {
     mainWindow.webContents.openDevTools({ mode: 'detach' });
   }
@@ -66,17 +87,27 @@ app.on('activate', () => {
 
 // ========== IPC ==========
 
-// Lista dispositivos conectados
+ipcMain.handle('settings:get', () => {
+  return loadConfig();
+});
+
+ipcMain.handle('settings:set', (_, partial) => {
+  const current = loadConfig();
+  const next = { ...current, ...partial };
+  saveConfig(next);
+  return next;
+});
+
 ipcMain.handle('adb:devices', async () => {
   try {
     const output = await runAdb(['devices', '-l']);
-    const lines = output.split('\n').slice(1); // remove header
+    const lines = output.split('\n').slice(1);
     const devices = [];
 
     for (const line of lines) {
       if (!line.trim()) continue;
       const parts = line.trim().split(/\s+/);
-      if (parts[1] !== 'device') continue; // só dispositivos autorizados
+      if (parts[1] !== 'device') continue;
 
       const id = parts[0];
       let model = 'Dispositivo Android';
@@ -89,7 +120,6 @@ ipcMain.handle('adb:devices', async () => {
         if (p.startsWith('device:')) device = p.replace('device:', '');
       }
 
-      // Tenta pegar mais info
       let androidVersion = '';
       let brand = '';
       try {
@@ -112,7 +142,6 @@ ipcMain.handle('adb:devices', async () => {
   }
 });
 
-// Escolher pasta de destino
 ipcMain.handle('dialog:selectFolder', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openDirectory', 'createDirectory']
@@ -121,7 +150,6 @@ ipcMain.handle('dialog:selectFolder', async () => {
   return result.filePaths[0];
 });
 
-// Lista arquivos de uma pasta no Android
 ipcMain.handle('adb:listFiles', async (_, deviceId, remotePath) => {
   try {
     const output = await runAdb(['-s', deviceId, 'shell', 'ls', '-la', remotePath]);
@@ -129,13 +157,10 @@ ipcMain.handle('adb:listFiles', async (_, deviceId, remotePath) => {
     const files = [];
 
     for (const line of lines) {
-      // formato típico: -rw-rw---- 1 u0_a123 media_rw 1234567 2024-01-01 12:00 filename.jpg
       const match = line.match(/^([d-])([rwx-]+)\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(\S+\s+\S+)\s+(.+)$/);
       if (!match) continue;
-
       const [, type, , size, date, name] = match;
       if (name === '.' || name === '..') continue;
-
       files.push({
         name,
         isDirectory: type === 'd',
@@ -150,7 +175,6 @@ ipcMain.handle('adb:listFiles', async (_, deviceId, remotePath) => {
   }
 });
 
-// Calcula hash SHA-256 de um arquivo local
 function hashFile(filePath) {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256');
@@ -161,7 +185,6 @@ function hashFile(filePath) {
   });
 }
 
-// Gera nome único se já existir
 function getUniqueName(destDir, filename) {
   const ext = path.extname(filename);
   const base = path.basename(filename, ext);
@@ -179,44 +202,33 @@ function getUniqueName(destDir, filename) {
   return candidate;
 }
 
-// Copia um arquivo do Android com verificação de hash
 ipcMain.handle('adb:pullFile', async (event, { deviceId, remotePath, localDir, filename }) => {
   try {
     const remoteFile = path.posix.join(remotePath, filename);
     const tempPath = path.join(localDir, `.tmp_${filename}`);
 
-    // 1. Baixa pro arquivo temporário
     await runAdb(['-s', deviceId, 'pull', remoteFile, tempPath]);
-
-    // 2. Calcula hash do arquivo baixado
     const newHash = await hashFile(tempPath);
 
-    // 3. Verifica se já existe algum arquivo com o mesmo hash na pasta
     const existingFiles = fs.readdirSync(localDir).filter(f => !f.startsWith('.tmp_'));
     for (const existing of existingFiles) {
       const existingPath = path.join(localDir, existing);
       if (!fs.statSync(existingPath).isFile()) continue;
-
       try {
         const existingHash = await hashFile(existingPath);
         if (existingHash === newHash) {
-          // Mesmo conteúdo → descarta o temp e pula
           fs.unlinkSync(tempPath);
           return { ok: true, action: 'skipped', reason: 'same_hash', filename: existing };
         }
       } catch (_) {}
     }
 
-    // 4. Decide o nome final
     let finalName = filename;
     const finalPath = path.join(localDir, finalName);
-
     if (fs.existsSync(finalPath)) {
-      // Nome existe mas hash diferente → gera nome único
       finalName = getUniqueName(localDir, filename);
     }
 
-    // 5. Move o temp pro nome final
     fs.renameSync(tempPath, path.join(localDir, finalName));
 
     return {
@@ -226,10 +238,8 @@ ipcMain.handle('adb:pullFile', async (event, { deviceId, remotePath, localDir, f
       original: filename
     };
   } catch (err) {
-    // Limpa temp se existir
     const tempPath = path.join(localDir, `.tmp_${filename}`);
     if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
-
     return { ok: false, error: err.message };
   }
 });

@@ -12,11 +12,22 @@ const el = {
   btnSync: $('#btn-sync'),
   btnRefresh: $('#btn-refresh'),
   btnClearLog: $('#btn-clear-log'),
+  btnSettings: $('#btn-settings'),
+  btnCloseSettings: $('#btn-close-settings'),
+  btnSaveSettings: $('#btn-save-settings'),
+  settingsModal: $('#settings-modal'),
+  settingAutoSync: $('#setting-auto-sync'),
+  autoSyncHint: $('#auto-sync-hint'),
+  fieldRemotePath: $('#field-remote-path'),
   log: $('#log')
 };
 
 let currentDevice = null;
 let isSyncing = false;
+let settings = {
+  autoSyncAll: false,
+  defaultRemotePath: '/sdcard/DCIM/Camera'
+};
 
 function log(msg, type = '') {
   const entry = document.createElement('div');
@@ -29,6 +40,48 @@ function log(msg, type = '') {
 
 function updateSyncButton() {
   el.btnSync.disabled = !currentDevice || !el.localPath.value || isSyncing;
+}
+
+function applySettingsToUI() {
+  if (settings.autoSyncAll) {
+    el.remotePath.value = '/sdcard';
+    el.remotePath.disabled = true;
+    el.autoSyncHint.classList.remove('hidden');
+  } else {
+    el.remotePath.value = settings.defaultRemotePath || '/sdcard/DCIM/Camera';
+    el.remotePath.disabled = false;
+    el.autoSyncHint.classList.add('hidden');
+  }
+}
+
+async function loadSettings() {
+  settings = await window.api.getSettings();
+  el.settingAutoSync.checked = !!settings.autoSyncAll;
+  applySettingsToUI();
+}
+
+function openSettings() {
+  el.settingAutoSync.checked = !!settings.autoSyncAll;
+  el.settingsModal.classList.remove('hidden');
+}
+
+function closeSettings() {
+  el.settingsModal.classList.add('hidden');
+}
+
+async function saveSettings() {
+  const next = await window.api.setSettings({
+    autoSyncAll: el.settingAutoSync.checked
+  });
+  settings = next;
+  applySettingsToUI();
+  closeSettings();
+  log(
+    settings.autoSyncAll
+      ? 'Modo automático ativado: sincronizará todo o /sdcard'
+      : 'Modo seletivo ativado: você escolhe a pasta',
+    'info'
+  );
 }
 
 async function refreshDevices() {
@@ -53,7 +106,6 @@ async function refreshDevices() {
     el.deviceEmpty.classList.remove('hidden');
     el.deviceInfo.classList.add('hidden');
   } else {
-    // Pega o primeiro dispositivo por enquanto
     currentDevice = result.devices[0];
     const d = currentDevice;
 
@@ -87,7 +139,10 @@ async function startSync() {
   updateSyncButton();
   el.btnSync.textContent = 'Sincronizando...';
 
-  const remotePath = el.remotePath.value.trim() || '/sdcard/DCIM/Camera';
+  const remotePath = settings.autoSyncAll
+    ? '/sdcard'
+    : (el.remotePath.value.trim() || '/sdcard/DCIM/Camera');
+
   const localDir = el.localPath.value;
 
   log(`Listando arquivos em ${remotePath}...`, 'info');
@@ -102,11 +157,15 @@ async function startSync() {
     return;
   }
 
+  // Por enquanto só arquivos da pasta atual (não recursivo)
   const files = listResult.files.filter(f => !f.isDirectory);
-  log(`Encontrados ${files.length} arquivo(s)`, 'info');
+  log(`Encontrados ${files.length} arquivo(s) nesta pasta`, 'info');
 
   if (files.length === 0) {
-    log('Nenhum arquivo para sincronizar', 'warning');
+    log('Nenhum arquivo para sincronizar nesta pasta', 'warning');
+    if (settings.autoSyncAll) {
+      log('Nota: modo automático ainda não percorre subpastas (próxima melhoria)', 'warning');
+    }
     isSyncing = false;
     el.btnSync.textContent = 'Sincronizar';
     updateSyncButton();
@@ -159,9 +218,17 @@ el.btnRefresh.addEventListener('click', refreshDevices);
 el.btnSelectFolder.addEventListener('click', selectFolder);
 el.btnSync.addEventListener('click', startSync);
 el.btnClearLog.addEventListener('click', () => { el.log.innerHTML = ''; });
+el.btnSettings.addEventListener('click', openSettings);
+el.btnCloseSettings.addEventListener('click', closeSettings);
+el.btnSaveSettings.addEventListener('click', saveSettings);
+
+el.settingsModal.addEventListener('click', (e) => {
+  if (e.target === el.settingsModal) closeSettings();
+});
 
 // Inicializa
-refreshDevices();
+loadSettings().then(() => {
+  refreshDevices();
+});
 
-// Atualiza dispositivos a cada 8 segundos
 setInterval(refreshDevices, 8000);
