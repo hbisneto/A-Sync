@@ -6,9 +6,16 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron . --enable-logging",
-    "build": "electron-builder --mac"
+    "build": "electron-builder --mac",
+    "build:mac": "electron-builder --mac",
+    "build:linux": "electron-builder --linux"
   },
-  "keywords": ["android", "adb", "sync", "electron"],
+  "keywords": [
+    "android",
+    "adb",
+    "sync",
+    "electron"
+  ],
   "author": "Heitor Bisneto",
   "license": "MIT",
   "type": "commonjs",
@@ -21,14 +28,19 @@
     "productName": "A-Sync",
     "mac": {
       "category": "public.app-category.utilities",
-      "target": ["dmg", "zip"],
+      "target": [
+        "dmg",
+        "zip"
+      ],
       "minimumSystemVersion": "11.0"
     },
     "extraResources": [
       {
         "from": "platform-tools",
         "to": "platform-tools",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       }
     ],
     "files": [
@@ -36,6 +48,13 @@
       "preload.js",
       "src/**/*",
       "assets/**/*"
-    ]
+    ],
+    "linux": {
+      "category": "Utility",
+      "target": [
+        "AppImage",
+        "deb"
+      ]
+    }
   }
 }

@@ -1,3 +1,5 @@
+// main.js - Electron Main Process
+
 const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const path = require('path');
 const { execFile } = require('child_process');
@@ -7,23 +9,100 @@ const crypto = require('crypto');
 let mainWindow;
 
 function getAdbPath() {
-  const devPath = path.join(__dirname, 'platform-tools', 'adb');
-  const prodPath = path.join(process.resourcesPath, 'platform-tools', 'adb');
-  if (fs.existsSync(devPath)) return devPath;
-  if (fs.existsSync(prodPath)) return prodPath;
-  return 'adb';
+  const executable = process.platform === 'win32' ? 'adb.exe' : 'adb';
+
+  const platformNames = process.platform === 'darwin'
+    ? ['mac', 'darwin']
+    : process.platform === 'win32'
+      ? ['windows', 'win32']
+      : ['linux'];
+
+  const candidates = [];
+
+  for (const platformName of platformNames) {
+    candidates.push(
+      path.join(__dirname, 'platform-tools', platformName, executable)
+    );
+
+    if (app.isPackaged) {
+      candidates.push(
+        path.join(process.resourcesPath, 'platform-tools', platformName, executable)
+      );
+    }
+  }
+
+  if (process.platform === 'linux') {
+    candidates.unshift(
+      path.join(__dirname, 'platform-tools', executable)
+    );
+
+    if (app.isPackaged) {
+      candidates.unshift(
+        path.join(process.resourcesPath, 'platform-tools', executable)
+      );
+    }
+  }
+
+  const bundledAdb = candidates.find(candidate => fs.existsSync(candidate));
+
+  if (bundledAdb) {
+    return bundledAdb;
+  }
+
+  if (process.platform === 'darwin') {
+    const macPaths = [
+      '/opt/homebrew/bin/adb',
+      '/usr/local/bin/adb',
+      path.join(app.getPath('home'), 'Library/Android/sdk/platform-tools/adb')
+    ];
+
+    const installedAdb = macPaths.find(candidate => fs.existsSync(candidate));
+
+    if (installedAdb) {
+      return installedAdb;
+    }
+  }
+
+  return executable;
 }
 
 function runAdb(args) {
   return new Promise((resolve, reject) => {
     const adb = getAdbPath();
-    execFile(adb, args, { maxBuffer: 1024 * 1024 * 10 }, (error, stdout, stderr) => {
-      if (error) {
-        reject(new Error(stderr || error.message));
-        return;
+
+    console.log('[A-Sync] Executável ADB:', adb);
+    console.log('[A-Sync] Executando:', args);
+
+    const extraPath = process.platform === 'darwin'
+      ? ':/opt/homebrew/bin:/usr/local/bin'
+      : '';
+
+    execFile(
+      adb,
+      args,
+      {
+        maxBuffer: 1024 * 1024 * 50,
+        env: {
+          ...process.env,
+          PATH: `${process.env.PATH || ''}${extraPath}`
+        }
+      },
+      (error, stdout, stderr) => {
+        if (error) {
+          console.error('[A-Sync] Erro ADB:', stderr || error.message);
+
+          reject(
+            new Error(
+              (stderr || error.message || 'Falha ao executar ADB').trim()
+            )
+          );
+
+          return;
+        }
+
+        resolve(stdout.trim());
       }
-      resolve(stdout.trim());
-    });
+    );
   });
 }
 
@@ -34,30 +113,35 @@ function getConfigPath() {
 
 function loadConfig() {
   const defaults = {
-    autoSyncAll: false,           // sincroniza Internal Storage inteira
-    defaultRemotePath: '/sdcard/DCIM/Camera'
+    autoSyncAll: false,
+    defaultRemotePath: '/sdcard/DCIM/Camera',
+    openStorageOnConnect: true
   };
+
   try {
-    const p = getConfigPath();
-    if (fs.existsSync(p)) {
-      return { ...defaults, ...JSON.parse(fs.readFileSync(p, 'utf8')) };
+    const configPath = getConfigPath();
+    if (fs.existsSync(configPath)) {
+      return { ...defaults, ...JSON.parse(fs.readFileSync(configPath, 'utf8')) };
     }
-  } catch (_) {}
+  } catch (error) {
+    console.error('Não foi possível carregar as configurações:', error);
+  }
+
   return defaults;
 }
 
 function saveConfig(config) {
-  const p = getConfigPath();
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, JSON.stringify(config, null, 2), 'utf8');
+  const configPath = getConfigPath();
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
 }
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 980,
-    height: 680,
-    minWidth: 800,
-    minHeight: 560,
+    width: 1080,
+    height: 780,
+    minWidth: 820,
+    minHeight: 620,
     titleBarStyle: 'hiddenInset',
     backgroundColor: '#0f1117',
     webPreferences: {
@@ -85,11 +169,79 @@ app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) createWindow();
 });
 
-// ========== IPC ==========
+// ========== Helpers de caminhos Android ==========
+const ANDROID_STORAGE_ROOTS = ['/sdcard', '/storage/emulated/0'];
 
-ipcMain.handle('settings:get', () => {
-  return loadConfig();
-});
+function normalizeAndroidPath(remotePath) {
+  if (typeof remotePath !== 'string' || !remotePath.trim()) {
+    throw new Error('Caminho Android inválido.');
+  }
+
+  const input = remotePath.trim().replace(/\\/g, '/');
+  if (input.includes('\0')) throw new Error('O caminho contém caracteres inválidos.');
+
+  const segments = input.split('/');
+  if (segments.includes('..')) {
+    throw new Error('Não é permitido navegar para fora do armazenamento interno.');
+  }
+
+  let normalized = path.posix.normalize(input.startsWith('/') ? input : `/sdcard/${input}`);
+  if (normalized === '/storage/emulated/0' || normalized.startsWith('/storage/emulated/0/')) {
+    normalized = normalized.replace(/^\/storage\/emulated\/0(?=\/|$)/, '/sdcard');
+  }
+  const allowed = ANDROID_STORAGE_ROOTS.some(root =>
+    normalized === root || normalized.startsWith(`${root}/`)
+  );
+
+  if (!allowed) {
+    throw new Error('Por segurança, o A-Sync permite navegar somente pelo armazenamento interno (/sdcard).');
+  }
+
+  return normalized;
+}
+
+function parseAndroidLs(output) {
+  const files = [];
+
+  const lines = String(output || '').split(/\r?\n/);
+
+  for (const line of lines) {
+    if (!line.trim()) continue;
+
+    const separator = line.indexOf('|');
+
+    if (separator === -1) continue;
+
+    const type = line.substring(0, separator);
+    const name = line.substring(separator + 1);
+
+    if (!name || name === '.' || name === '..') continue;
+
+    files.push({
+      name,
+      isDirectory: type === 'd',
+      isSymlink: type === 'l',
+      size: 0,
+      date: ''
+    });
+  }
+
+  files.sort((a, b) => {
+    if (a.isDirectory !== b.isDirectory) {
+      return a.isDirectory ? -1 : 1;
+    }
+
+    return a.name.localeCompare(b.name, 'pt-BR', {
+      numeric: true,
+      sensitivity: 'base'
+    });
+  });
+
+  return files;
+}
+
+// ========== IPC: Settings ==========
+ipcMain.handle('settings:get', () => loadConfig());
 
 ipcMain.handle('settings:set', (_, partial) => {
   const current = loadConfig();
@@ -98,6 +250,7 @@ ipcMain.handle('settings:set', (_, partial) => {
   return next;
 });
 
+// ========== IPC: Android devices ==========
 ipcMain.handle('adb:devices', async () => {
   try {
     const output = await runAdb(['devices', '-l']);
@@ -114,10 +267,10 @@ ipcMain.handle('adb:devices', async () => {
       let product = '';
       let device = '';
 
-      for (const p of parts) {
-        if (p.startsWith('model:')) model = p.replace('model:', '').replace(/_/g, ' ');
-        if (p.startsWith('product:')) product = p.replace('product:', '');
-        if (p.startsWith('device:')) device = p.replace('device:', '');
+      for (const part of parts) {
+        if (part.startsWith('model:')) model = part.slice(6).replace(/_/g, ' ');
+        if (part.startsWith('product:')) product = part.slice(8);
+        if (part.startsWith('device:')) device = part.slice(7);
       }
 
       let androidVersion = '';
@@ -130,15 +283,59 @@ ipcMain.handle('adb:devices', async () => {
       devices.push({
         id,
         model: model || device || product || 'Android Device',
-        brand: brand || '',
+        brand,
         androidVersion: androidVersion || '?',
-        isTablet: /tablet|pad/i.test(model + product + device)
+        isTablet: /tablet|pad/i.test(`${model} ${product} ${device}`)
       });
     }
 
     return { ok: true, devices };
-  } catch (err) {
-    return { ok: false, error: err.message };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+});
+
+ipcMain.handle('adb:getStorage', async (_, deviceId) => {
+  try {
+    if (typeof deviceId !== 'string' || !deviceId.trim()) {
+      throw new Error('Dispositivo Android não informado.');
+    }
+
+    const candidates = [
+      '/storage/emulated/0',
+      '/storage/self/primary'
+    ];
+
+    for (const remotePath of candidates) {
+      try {
+        const output = await runAdb([
+          '-s',
+          deviceId,
+          'shell',
+          'test',
+          '-d',
+          remotePath,
+          '&&',
+          'echo',
+          'OK'
+        ]);
+
+        if (output.includes('OK')) {
+          return {
+            ok: true,
+            path: remotePath,
+            resolvedPath: remotePath
+          };
+        }
+      } catch (_) {}
+    }
+
+    throw new Error('Não foi possível localizar o armazenamento interno.');
+  } catch (error) {
+    return {
+      ok: false,
+      error: error.message
+    };
   }
 });
 
@@ -152,26 +349,42 @@ ipcMain.handle('dialog:selectFolder', async () => {
 
 ipcMain.handle('adb:listFiles', async (_, deviceId, remotePath) => {
   try {
-    const output = await runAdb(['-s', deviceId, 'shell', 'ls', '-la', remotePath]);
-    const lines = output.split('\n');
-    const files = [];
-
-    for (const line of lines) {
-      const match = line.match(/^([d-])([rwx-]+)\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(\S+\s+\S+)\s+(.+)$/);
-      if (!match) continue;
-      const [, type, , size, date, name] = match;
-      if (name === '.' || name === '..') continue;
-      files.push({
-        name,
-        isDirectory: type === 'd',
-        size: parseInt(size, 10) || 0,
-        date
-      });
+    if (typeof deviceId !== 'string' || !deviceId.trim()) {
+      throw new Error('Nenhum dispositivo Android selecionado.');
     }
 
-    return { ok: true, files };
-  } catch (err) {
-    return { ok: false, error: err.message };
+    const safePath = normalizeAndroidPath(remotePath);
+
+    const command = [
+      '-s',
+      deviceId,
+      'shell',
+      'sh',
+      '-c',
+      `find '${safePath.replace(/'/g, "'\\''")}' -mindepth 1 -maxdepth 1 -exec sh -c 'for item do if [ -L "$item" ]; then type=l; elif [ -d "$item" ]; then type=d; else type=f; fi; printf "%s|%s\\n" "$type" "\${item##*/}"; done' sh {} +`
+    ];
+
+    const output = await runAdb(command);
+
+    const files = parseAndroidLs(output);
+
+    console.log('[A-Sync] Caminho:', safePath);
+    console.log('[A-Sync] Resultado:', output);
+    console.log('[A-Sync] Arquivos:', files);
+
+    return {
+      ok: true,
+      path: safePath,
+      files
+    };
+
+  } catch (error) {
+    console.error('[A-Sync] Erro ao listar arquivos:', error);
+
+    return {
+      ok: false,
+      error: error.message
+    };
   }
 });
 
@@ -179,7 +392,7 @@ function hashFile(filePath) {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256');
     const stream = fs.createReadStream(filePath);
-    stream.on('data', (data) => hash.update(data));
+    stream.on('data', data => hash.update(data));
     stream.on('end', () => resolve(hash.digest('hex')));
     stream.on('error', reject);
   });
@@ -192,31 +405,39 @@ function getUniqueName(destDir, filename) {
   let counter = 1;
 
   while (fs.existsSync(path.join(destDir, candidate))) {
-    if (counter === 1) {
-      candidate = `${base}_copy${ext}`;
-    } else {
-      candidate = `${base}(${counter})${ext}`;
-    }
+    candidate = counter === 1 ? `${base}_copy${ext}` : `${base}(${counter})${ext}`;
     counter++;
   }
+
   return candidate;
 }
 
-ipcMain.handle('adb:pullFile', async (event, { deviceId, remotePath, localDir, filename }) => {
+ipcMain.handle('adb:pullFile', async (_, options) => {
+  let tempPath;
+
   try {
-    const remoteFile = path.posix.join(remotePath, filename);
-    const tempPath = path.join(localDir, `.tmp_${filename}`);
+    const { deviceId, remotePath, localDir, filename } = options || {};
+    if (typeof deviceId !== 'string' || !deviceId.trim()) throw new Error('Dispositivo não informado.');
+    if (typeof localDir !== 'string' || !path.isAbsolute(localDir)) throw new Error('Pasta de destino inválida.');
+    if (typeof filename !== 'string' || !filename || filename === '.' || filename === '..' || filename.includes('/') || filename.includes('\\')) {
+      throw new Error('Nome de arquivo inválido.');
+    }
+
+    const safeRemotePath = normalizeAndroidPath(remotePath);
+    fs.mkdirSync(localDir, { recursive: true });
+
+    const remoteFile = path.posix.join(safeRemotePath, filename);
+    tempPath = path.join(localDir, `.async_tmp_${crypto.randomUUID()}_${filename}`);
 
     await runAdb(['-s', deviceId, 'pull', remoteFile, tempPath]);
     const newHash = await hashFile(tempPath);
 
-    const existingFiles = fs.readdirSync(localDir).filter(f => !f.startsWith('.tmp_'));
+    const existingFiles = fs.readdirSync(localDir).filter(file => !file.startsWith('.async_tmp_'));
     for (const existing of existingFiles) {
       const existingPath = path.join(localDir, existing);
-      if (!fs.statSync(existingPath).isFile()) continue;
       try {
-        const existingHash = await hashFile(existingPath);
-        if (existingHash === newHash) {
+        if (!fs.statSync(existingPath).isFile()) continue;
+        if (await hashFile(existingPath) === newHash) {
           fs.unlinkSync(tempPath);
           return { ok: true, action: 'skipped', reason: 'same_hash', filename: existing };
         }
@@ -224,12 +445,12 @@ ipcMain.handle('adb:pullFile', async (event, { deviceId, remotePath, localDir, f
     }
 
     let finalName = filename;
-    const finalPath = path.join(localDir, finalName);
-    if (fs.existsSync(finalPath)) {
+    if (fs.existsSync(path.join(localDir, finalName))) {
       finalName = getUniqueName(localDir, filename);
     }
 
     fs.renameSync(tempPath, path.join(localDir, finalName));
+    tempPath = null;
 
     return {
       ok: true,
@@ -237,9 +458,10 @@ ipcMain.handle('adb:pullFile', async (event, { deviceId, remotePath, localDir, f
       filename: finalName,
       original: filename
     };
-  } catch (err) {
-    const tempPath = path.join(localDir, `.tmp_${filename}`);
-    if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
-    return { ok: false, error: err.message };
+  } catch (error) {
+    if (tempPath && fs.existsSync(tempPath)) {
+      try { fs.unlinkSync(tempPath); } catch (_) {}
+    }
+    return { ok: false, error: error.message };
   }
 });
