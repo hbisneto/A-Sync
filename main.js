@@ -82,6 +82,8 @@ function runAdb(args) {
       args,
       {
         maxBuffer: 1024 * 1024 * 50,
+        timeout: 15000,
+        killSignal: 'SIGTERM',
         env: {
           ...process.env,
           PATH: `${process.env.PATH || ''}${extraPath}`
@@ -178,23 +180,33 @@ function normalizeAndroidPath(remotePath) {
   }
 
   const input = remotePath.trim().replace(/\\/g, '/');
-  if (input.includes('\0')) throw new Error('O caminho contém caracteres inválidos.');
+
+  if (input.includes('\0')) {
+    throw new Error('O caminho contém caracteres inválidos.');
+  }
 
   const segments = input.split('/');
+
   if (segments.includes('..')) {
-    throw new Error('Não é permitido navegar para fora do armazenamento interno.');
+    throw new Error(
+      'Não é permitido navegar para fora do armazenamento interno.'
+    );
   }
 
-  let normalized = path.posix.normalize(input.startsWith('/') ? input : `/sdcard/${input}`);
-  if (normalized === '/storage/emulated/0' || normalized.startsWith('/storage/emulated/0/')) {
-    normalized = normalized.replace(/^\/storage\/emulated\/0(?=\/|$)/, '/sdcard');
-  }
+  const normalized = path.posix.normalize(
+    input.startsWith('/')
+      ? input
+      : `/storage/emulated/0/${input}`
+  );
+
   const allowed = ANDROID_STORAGE_ROOTS.some(root =>
     normalized === root || normalized.startsWith(`${root}/`)
   );
 
   if (!allowed) {
-    throw new Error('Por segurança, o A-Sync permite navegar somente pelo armazenamento interno (/sdcard).');
+    throw new Error(
+      'Por segurança, o A-Sync permite navegar somente pelo armazenamento interno.'
+    );
   }
 
   return normalized;
@@ -355,22 +367,73 @@ ipcMain.handle('adb:listFiles', async (_, deviceId, remotePath) => {
 
     const safePath = normalizeAndroidPath(remotePath);
 
-    const command = [
+    console.log('[A-Sync] Listando diretório:', safePath);
+
+    const output = await runAdb([
       '-s',
       deviceId,
       'shell',
-      'sh',
-      '-c',
-      `find '${safePath.replace(/'/g, "'\\''")}' -mindepth 1 -maxdepth 1 -exec sh -c 'for item do if [ -L "$item" ]; then type=l; elif [ -d "$item" ]; then type=d; else type=f; fi; printf "%s|%s\\n" "$type" "\${item##*/}"; done' sh {} +`
-    ];
+      'find',
+      safePath,
+      '-mindepth',
+      '1',
+      '-maxdepth',
+      '1'
+    ]);
 
-    const output = await runAdb(command);
+    const paths = output
+      .split(/\r?\n/)
+      .map(item => item.trim())
+      .filter(Boolean);
 
-    const files = parseAndroidLs(output);
+    const files = [];
 
-    console.log('[A-Sync] Caminho:', safePath);
-    console.log('[A-Sync] Resultado:', output);
-    console.log('[A-Sync] Arquivos:', files);
+    for (const item of paths) {
+      const name = item.substring(item.lastIndexOf('/') + 1);
+
+      if (!name) continue;
+
+      let isDirectory = false;
+      let isSymlink = false;
+
+      try {
+        const type = await runAdb([
+          '-s',
+          deviceId,
+          'shell',
+          'sh',
+          '-c',
+          `[ -L '${item.replace(/'/g, "'\\''")}' ] && echo LINK || [ -d '${item.replace(/'/g, "'\\''")}' ] && echo DIR || echo FILE`
+        ]);
+
+        isSymlink = type.trim() === 'LINK';
+        isDirectory = type.trim() === 'DIR';
+
+      } catch (error) {
+        console.error(`[A-Sync] Erro ao identificar ${name}:`, error.message);
+      }
+
+      files.push({
+        name,
+        isDirectory,
+        isSymlink,
+        size: 0,
+        date: ''
+      });
+    }
+
+    files.sort((a, b) => {
+      if (a.isDirectory !== b.isDirectory) {
+        return a.isDirectory ? -1 : 1;
+      }
+
+      return a.name.localeCompare(b.name, 'pt-BR', {
+        numeric: true,
+        sensitivity: 'base'
+      });
+    });
+
+    console.log('[A-Sync] Arquivos encontrados:', files);
 
     return {
       ok: true,
