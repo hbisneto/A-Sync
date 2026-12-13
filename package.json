@@ -1,0 +1,41 @@
+{
+  "name": "a-sync",
+  "version": "1.0.0",
+  "description": "Sincronize pastas do Android com o computador via ADB",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --enable-logging",
+    "build": "electron-builder --mac"
+  },
+  "keywords": ["android", "adb", "sync", "electron"],
+  "author": "Heitor Bisneto",
+  "license": "MIT",
+  "type": "commonjs",
+  "devDependencies": {
+    "electron": "^37.10.3",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.bisneto.async",
+    "productName": "A-Sync",
+    "mac": {
+      "category": "public.app-category.utilities",
+      "target": ["dmg", "zip"],
+      "minimumSystemVersion": "11.0"
+    },
+    "extraResources": [
+      {
+        "from": "platform-tools",
+        "to": "platform-tools",
+        "filter": ["**/*"]
+      }
+    ],
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "assets/**/*"
+    ]
+  }
+}

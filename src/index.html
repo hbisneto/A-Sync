@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <title>A-Sync</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- Header -->
+    <header class="header">
+      <div class="logo">
+        <span class="logo-icon">⚡</span>
+        <span class="logo-text">A-Sync</span>
+      </div>
+      <button id="btn-refresh" class="btn btn-ghost" title="Atualizar dispositivos">
+        ↻
+      </button>
+    </header>
+
+    <!-- Main content -->
+    <main class="main">
+      <!-- Device card -->
+      <section class="card device-card" id="device-section">
+        <div class="device-empty" id="device-empty">
+          <div class="device-icon-placeholder">📱</div>
+          <p>Nenhum dispositivo conectado</p>
+          <p class="hint">Conecte um celular ou tablet via USB e ative a Depuração USB</p>
+        </div>
+
+        <div class="device-info hidden" id="device-info">
+          <div class="device-icon" id="device-icon">📱</div>
+          <div class="device-details">
+            <h2 id="device-name">—</h2>
+            <p id="device-meta">—</p>
+          </div>
+          <div class="device-status">
+            <span class="status-dot online"></span>
+            Conectado
+          </div>
+        </div>
+      </section>
+
+      <!-- Sync controls -->
+      <section class="card controls-card">
+        <div class="field">
+          <label>Pasta no Android</label>
+          <div class="input-row">
+            <input type="text" id="remote-path" value="/sdcard/DCIM/Camera" placeholder="/sdcard/..." />
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Pasta de destino no Mac</label>
+          <div class="input-row">
+            <input type="text" id="local-path" readonly placeholder="Escolha uma pasta..." />
+            <button id="btn-select-folder" class="btn btn-secondary">Escolher</button>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button id="btn-sync" class="btn btn-primary" disabled>
+            Sincronizar
+          </button>
+        </div>
+      </section>
+
+      <!-- Log -->
+      <section class="card log-card">
+        <div class="log-header">
+          <h3>Log</h3>
+          <button id="btn-clear-log" class="btn btn-ghost btn-sm">Limpar</button>
+        </div>
+        <div class="log" id="log"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>
