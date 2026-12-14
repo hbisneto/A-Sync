@@ -84,6 +84,16 @@
 
         <div class="sync-info" id="sync-info">
         </div>
+        <div class="progress hidden" id="sync-progress">
+          <div class="progress-header">
+            <span class="progress-label" id="progress-label">Preparando...</span>
+            <span class="progress-percent" id="progress-percent"></span>
+          </div>
+          <div class="progress-track" id="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="Progresso da sincronização">
+            <div class="progress-fill" id="progress-fill"></div>
+          </div>
+          <div class="progress-file" id="progress-file"></div>
+        </div>
         <div class="actions">
           <button id="btn-sync" class="btn btn-primary" disabled>Sincronizar</button>
         </div>

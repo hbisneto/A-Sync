@@ -23,6 +23,12 @@ const el = {
   settingOpenStorage: $('#setting-open-storage'),
   settingConflictPolicy: $('#setting-conflict-policy'),
   syncInfo: $('#sync-info'),
+  progress: $('#sync-progress'),
+  progressTrack: $('#progress-track'),
+  progressFill: $('#progress-fill'),
+  progressLabel: $('#progress-label'),
+  progressPercent: $('#progress-percent'),
+  progressFile: $('#progress-file'),
   breadcrumb: $('#breadcrumb'),
   fileList: $('#file-list'),
   browserFooter: $('#browser-footer'),
@@ -317,6 +323,55 @@ async function selectFolder() {
   }
 }
 
+// ---- Barra de progresso ----
+const progressState = { total: 0, processed: 0, planned: false };
+
+function renderProgress() {
+  const { total, processed, planned } = progressState;
+
+  if (!planned) {
+    el.progressTrack.classList.add('indeterminate');
+    el.progressTrack.removeAttribute('aria-valuenow');
+    el.progressFill.style.width = '';
+    el.progressLabel.textContent = 'Preparando a lista de arquivos...';
+    el.progressPercent.textContent = '';
+    return;
+  }
+
+  el.progressTrack.classList.remove('indeterminate');
+
+  const percent = total ? Math.min(100, Math.round((processed / total) * 100)) : 100;
+  el.progressFill.style.width = `${percent}%`;
+  el.progressTrack.setAttribute('aria-valuenow', String(percent));
+  el.progressLabel.textContent = `${processed} de ${total} arquivo(s)`;
+  el.progressPercent.textContent = `${percent}%`;
+}
+
+function startProgress() {
+  progressState.total = 0;
+  progressState.processed = 0;
+  progressState.planned = false;
+  el.progressFill.classList.remove('done', 'warning');
+  el.progressFile.textContent = '';
+  el.progress.classList.remove('hidden');
+  renderProgress();
+}
+
+function finishProgress({ cancelled = false, failed = 0 } = {}) {
+  if (!progressState.planned) {
+    el.progress.classList.add('hidden');
+    return;
+  }
+
+  if (!cancelled) progressState.processed = progressState.total;
+  renderProgress();
+  el.progressFile.textContent = '';
+  el.progressLabel.textContent = cancelled
+    ? `Interrompido: ${progressState.processed} de ${progressState.total} arquivo(s)`
+    : `Concluído: ${progressState.total} arquivo(s)`;
+  el.progressFill.classList.add(cancelled || failed ? 'warning' : 'done');
+}
+
 function describeOperation(op) {
   const target = op.relativePath || op.sourcePath;
 
@@ -350,13 +405,26 @@ async function startSync() {
   isSyncing = true;
   updateButtons();
   el.btnSync.textContent = 'Sincronizando...';
+  startProgress();
 
   unsubscribeProgress = window.api.onSyncProgress(progress => {
     if (progress.type === 'plan') {
+      progressState.total = progress.total;
+      progressState.processed = 0;
+      progressState.planned = true;
+      renderProgress();
       log(`${progress.total} arquivo(s) para processar.`, 'info');
+    } else if (progress.type === 'file-start') {
+      el.progressFile.textContent = progress.relativePath || progress.sourcePath;
     } else if (progress.type === 'operation') {
       const [message, type] = describeOperation(progress);
       log(message, type);
+
+      // Eventos anteriores ao plano (links ignorados na listagem) não contam como arquivos do total.
+      if (progressState.planned) {
+        progressState.processed = Math.min(progressState.total, progressState.processed + 1);
+        renderProgress();
+      }
     } else if (progress.type === 'warning') {
       log(progress.message, 'warning');
     }
@@ -393,10 +461,12 @@ async function startSync() {
 
     if (!result.ok) {
       log(`Erro durante a sincronização: ${result.error}`, 'error');
+      el.progress.classList.add('hidden');
       return;
     }
 
     const s = result.summary;
+    finishProgress({ cancelled: s.cancelled, failed: s.failed });
     log(
       `${s.cancelled ? 'Interrompido' : 'Concluído'}: ${s.copied} copiado(s) ` +
       `(${s.renamed} renomeado(s)), ${s.skipped} ignorado(s), ` +
@@ -408,6 +478,7 @@ async function startSync() {
   } finally {
     if (unsubscribeProgress) unsubscribeProgress();
     unsubscribeProgress = null;
+    if (!progressState.planned) el.progress.classList.add('hidden');
     isSyncing = false;
     updateSyncLabel();
     updateButtons();
