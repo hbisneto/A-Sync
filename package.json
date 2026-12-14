@@ -1,7 +1,11 @@
 {
   "name": "a-sync",
-  "version": "1.0.0",
+  "version": "0.0.1",
   "description": "Sincronize pastas do Android com o computador via ADB",
+  "author": {
+    "name": "Bisneto Inc.",
+    "email": "heitor.bardemaker@live.com"
+  },
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -17,7 +21,6 @@
     "sync",
     "electron"
   ],
-  "author": "Heitor Bisneto",
   "license": "MIT",
   "type": "commonjs",
   "devDependencies": {
