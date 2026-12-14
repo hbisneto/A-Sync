@@ -9,20 +9,18 @@
 </head>
 <body>
   <div class="app">
-    <!-- Header -->
     <header class="header">
       <div class="logo">
         <span class="logo-icon">⚡</span>
         <span class="logo-text">A-Sync</span>
       </div>
-      <button id="btn-refresh" class="btn btn-ghost" title="Atualizar dispositivos">
-        ↻
-      </button>
+      <div class="header-actions">
+        <button id="btn-settings" class="btn btn-ghost" title="Configurações">⚙</button>
+        <button id="btn-refresh" class="btn btn-ghost" title="Atualizar dispositivos">↻</button>
+      </div>
     </header>
 
-    <!-- Main content -->
     <main class="main">
-      <!-- Device card -->
       <section class="card device-card" id="device-section">
         <div class="device-empty" id="device-empty">
           <div class="device-icon-placeholder">📱</div>
@@ -43,31 +41,64 @@
         </div>
       </section>
 
-      <!-- Sync controls -->
-      <section class="card controls-card">
-        <div class="field">
-          <label>Pasta no Android</label>
-          <div class="input-row">
-            <input type="text" id="remote-path" value="/sdcard/DCIM/Camera" placeholder="/sdcard/..." />
+      <section class="card browser-card">
+        <div class="section-heading">
+          <div>
+            <h3>Armazenamento Android</h3>
+            <p class="section-subtitle">Navegue pelas pastas do armazenamento interno.</p>
+          </div>
+          <div class="browser-actions">
+            <button id="btn-up" class="btn btn-secondary btn-sm" disabled>↑ Voltar</button>
+            <button id="btn-browser-refresh" class="btn btn-secondary btn-sm" disabled>↻ Atualizar</button>
           </div>
         </div>
 
-        <div class="field">
-          <label>Pasta de destino no Mac</label>
+        <div class="browser-toolbar">
+          <div class="breadcrumb" id="breadcrumb" aria-label="Caminho atual">
+            <span class="breadcrumb-current">Internal Storage</span>
+          </div>
+          <button id="btn-go-path" class="btn btn-ghost btn-sm">Abrir caminho</button>
+        </div>
+
+        <div class="field path-field">
           <div class="input-row">
-            <input type="text" id="local-path" readonly placeholder="Escolha uma pasta..." />
+            <input type="text" id="remote-path" value="/sdcard" placeholder="/sdcard/..." autocomplete="off" />
+            <button id="btn-open-path" class="btn btn-secondary">Abrir</button>
+          </div>
+        </div>
+
+        <div class="file-list" id="file-list">
+          <div class="file-empty">Conecte um dispositivo Android para visualizar as pastas.</div>
+        </div>
+        <div class="browser-footer" id="browser-footer">Nenhum diretório carregado</div>
+      </section>
+
+      <section class="card controls-card">
+        <div class="field">
+          <label>Pasta de destino no computador</label>
+          <div class="input-row">
+            <input type="text" id="local-path" readonly placeholder="Escolha uma pasta de destino..." />
             <button id="btn-select-folder" class="btn btn-secondary">Escolher</button>
           </div>
         </div>
 
+        <div class="sync-info" id="sync-info">
+        </div>
+        <div class="progress hidden" id="sync-progress">
+          <div class="progress-header">
+            <span class="progress-label" id="progress-label">Preparando...</span>
+            <span class="progress-percent" id="progress-percent"></span>
+          </div>
+          <div class="progress-track" id="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="Progresso da sincronização">
+            <div class="progress-fill" id="progress-fill"></div>
+          </div>
+          <div class="progress-file" id="progress-file"></div>
+        </div>
         <div class="actions">
-          <button id="btn-sync" class="btn btn-primary" disabled>
-            Sincronizar
-          </button>
+          <button id="btn-sync" class="btn btn-primary" disabled>Sincronizar</button>
         </div>
       </section>
 
-      <!-- Log -->
       <section class="card log-card">
         <div class="log-header">
           <h3>Log</h3>
@@ -76,6 +107,41 @@
         <div class="log" id="log"></div>
       </section>
     </main>
+  </div>
+
+  <div class="modal-overlay hidden" id="settings-modal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>Configurações</h2>
+        <button id="btn-close-settings" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="setting-item">
+          <div class="setting-text">
+            <strong>Iniciar no armazenamento interno</strong>
+            <p>Ao conectar um Android, abrir automaticamente a raiz do Internal Storage (/sdcard).</p>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="setting-open-storage" checked />
+            <span class="slider"></span>
+          </label>
+        </div>
+        <div class="setting-item">
+          <div class="setting-text">
+            <strong>Quando o arquivo já existir com conteúdo diferente</strong>
+            <p>O arquivo existente nunca é substituído. Escolha o que fazer com o novo.</p>
+          </div>
+          <select id="setting-conflict-policy" class="select">
+            <option value="keep_both">Manter os dois (nova cópia com sufixo)</option>
+            <option value="skip">Ignorar o novo arquivo</option>
+            <option value="cancel">Cancelar a sincronização</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-save-settings" class="btn btn-primary">Salvar</button>
+      </div>
+    </div>
   </div>
 
   <script src="renderer.js"></script>
