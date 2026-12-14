@@ -4,7 +4,12 @@ const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const path = require('path');
 const { execFile } = require('child_process');
 const fs = require('fs');
-const crypto = require('crypto');
+
+const { createAndroidClient, normalizeAndroidPath } = require('./core/android');
+const { createOperationHistory } = require('./core/operation-history');
+const { createFileIndex } = require('./core/file-index');
+const { runSync } = require('./core/copy-engine');
+const { normalizePolicy } = require('./core/conflict-manager');
 
 let mainWindow;
 
@@ -66,7 +71,7 @@ function getAdbPath() {
   return executable;
 }
 
-function runAdb(args) {
+function runAdb(args, options = {}) {
   return new Promise((resolve, reject) => {
     const adb = getAdbPath();
 
@@ -82,7 +87,7 @@ function runAdb(args) {
       args,
       {
         maxBuffer: 1024 * 1024 * 50,
-        timeout: 15000,
+        timeout: options.timeout === undefined ? 15000 : options.timeout,
         killSignal: 'SIGTERM',
         env: {
           ...process.env,
@@ -117,7 +122,8 @@ function loadConfig() {
   const defaults = {
     autoSyncAll: false,
     defaultRemotePath: '/sdcard/DCIM/Camera',
-    openStorageOnConnect: true
+    openStorageOnConnect: true,
+    conflictPolicy: 'keep_both'
   };
 
   try {
@@ -171,85 +177,19 @@ app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) createWindow();
 });
 
-// ========== Helpers de caminhos Android ==========
-const ANDROID_STORAGE_ROOTS = ['/sdcard', '/storage/emulated/0'];
+// ========== Core (sem dependência do Electron) ==========
+const android = createAndroidClient({ run: runAdb });
 
-function normalizeAndroidPath(remotePath) {
-  if (typeof remotePath !== 'string' || !remotePath.trim()) {
-    throw new Error('Caminho Android inválido.');
+let historyStore = null;
+let indexStore = null;
+
+function getStores() {
+  if (!historyStore) {
+    const dataDir = app.getPath('userData');
+    historyStore = createOperationHistory(path.join(dataDir, 'history', 'operations.jsonl'));
+    indexStore = createFileIndex(path.join(dataDir, 'metadata', 'files.json'));
   }
-
-  const input = remotePath.trim().replace(/\\/g, '/');
-
-  if (input.includes('\0')) {
-    throw new Error('O caminho contém caracteres inválidos.');
-  }
-
-  const segments = input.split('/');
-
-  if (segments.includes('..')) {
-    throw new Error(
-      'Não é permitido navegar para fora do armazenamento interno.'
-    );
-  }
-
-  const normalized = path.posix.normalize(
-    input.startsWith('/')
-      ? input
-      : `/storage/emulated/0/${input}`
-  );
-
-  const allowed = ANDROID_STORAGE_ROOTS.some(root =>
-    normalized === root || normalized.startsWith(`${root}/`)
-  );
-
-  if (!allowed) {
-    throw new Error(
-      'Por segurança, o A-Sync permite navegar somente pelo armazenamento interno.'
-    );
-  }
-
-  return normalized;
-}
-
-function parseAndroidLs(output) {
-  const files = [];
-
-  const lines = String(output || '').split(/\r?\n/);
-
-  for (const line of lines) {
-    if (!line.trim()) continue;
-
-    const separator = line.indexOf('|');
-
-    if (separator === -1) continue;
-
-    const type = line.substring(0, separator);
-    const name = line.substring(separator + 1);
-
-    if (!name || name === '.' || name === '..') continue;
-
-    files.push({
-      name,
-      isDirectory: type === 'd',
-      isSymlink: type === 'l',
-      size: 0,
-      date: ''
-    });
-  }
-
-  files.sort((a, b) => {
-    if (a.isDirectory !== b.isDirectory) {
-      return a.isDirectory ? -1 : 1;
-    }
-
-    return a.name.localeCompare(b.name, 'pt-BR', {
-      numeric: true,
-      sensitivity: 'base'
-    });
-  });
-
-  return files;
+  return { history: historyStore, index: indexStore };
 }
 
 // ========== IPC: Settings ==========
@@ -258,6 +198,7 @@ ipcMain.handle('settings:get', () => loadConfig());
 ipcMain.handle('settings:set', (_, partial) => {
   const current = loadConfig();
   const next = { ...current, ...partial };
+  next.conflictPolicy = normalizePolicy(next.conflictPolicy);
   saveConfig(next);
   return next;
 });
@@ -361,170 +302,75 @@ ipcMain.handle('dialog:selectFolder', async () => {
 
 ipcMain.handle('adb:listFiles', async (_, deviceId, remotePath) => {
   try {
-    if (typeof deviceId !== 'string' || !deviceId.trim()) {
-      throw new Error('Nenhum dispositivo Android selecionado.');
-    }
+    const { path: safePath, entries } = await android.listDirectory(deviceId, remotePath);
 
-    const safePath = normalizeAndroidPath(remotePath);
-
-    console.log('[A-Sync] Listando diretório:', safePath);
-
-    const output = await runAdb([
-      '-s',
-      deviceId,
-      'shell',
-      'find',
-      safePath,
-      '-mindepth',
-      '1',
-      '-maxdepth',
-      '1'
-    ]);
-
-    const paths = output
-      .split(/\r?\n/)
-      .map(item => item.trim())
-      .filter(Boolean);
-
-    const files = [];
-
-    for (const item of paths) {
-      const name = item.substring(item.lastIndexOf('/') + 1);
-
-      if (!name) continue;
-
-      let isDirectory = false;
-      let isSymlink = false;
-
-      try {
-        const type = await runAdb([
-          '-s',
-          deviceId,
-          'shell',
-          'sh',
-          '-c',
-          `[ -L '${item.replace(/'/g, "'\\''")}' ] && echo LINK || [ -d '${item.replace(/'/g, "'\\''")}' ] && echo DIR || echo FILE`
-        ]);
-
-        isSymlink = type.trim() === 'LINK';
-        isDirectory = type.trim() === 'DIR';
-
-      } catch (error) {
-        console.error(`[A-Sync] Erro ao identificar ${name}:`, error.message);
-      }
-
-      files.push({
-        name,
-        isDirectory,
-        isSymlink,
-        size: 0,
-        date: ''
-      });
-    }
-
-    files.sort((a, b) => {
-      if (a.isDirectory !== b.isDirectory) {
-        return a.isDirectory ? -1 : 1;
-      }
-
-      return a.name.localeCompare(b.name, 'pt-BR', {
-        numeric: true,
-        sensitivity: 'base'
-      });
-    });
-
-    console.log('[A-Sync] Arquivos encontrados:', files);
-
-    return {
-      ok: true,
-      path: safePath,
-      files
-    };
-
+    return { ok: true, path: safePath, files: entries };
   } catch (error) {
     console.error('[A-Sync] Erro ao listar arquivos:', error);
 
-    return {
-      ok: false,
-      error: error.message
-    };
+    return { ok: false, error: error.message };
   }
 });
 
-function hashFile(filePath) {
-  return new Promise((resolve, reject) => {
-    const hash = crypto.createHash('sha256');
-    const stream = fs.createReadStream(filePath);
-    stream.on('data', data => hash.update(data));
-    stream.on('end', () => resolve(hash.digest('hex')));
-    stream.on('error', reject);
-  });
-}
+// ========== IPC: Sincronização (a lógica vive em core/) ==========
+let activeSync = null;
 
-function getUniqueName(destDir, filename) {
-  const ext = path.extname(filename);
-  const base = path.basename(filename, ext);
-  let candidate = filename;
-  let counter = 1;
-
-  while (fs.existsSync(path.join(destDir, candidate))) {
-    candidate = counter === 1 ? `${base}_copy${ext}` : `${base}(${counter})${ext}`;
-    counter++;
+ipcMain.handle('sync:start', async (event, options) => {
+  if (activeSync) {
+    return { ok: false, error: 'Já existe uma sincronização em andamento.' };
   }
 
-  return candidate;
-}
-
-ipcMain.handle('adb:pullFile', async (_, options) => {
-  let tempPath;
+  const state = { cancelled: false };
+  activeSync = state;
 
   try {
-    const { deviceId, remotePath, localDir, filename } = options || {};
+    const { deviceId, sourceRoot, selectedPaths, destinationRoot } = options || {};
+
     if (typeof deviceId !== 'string' || !deviceId.trim()) throw new Error('Dispositivo não informado.');
-    if (typeof localDir !== 'string' || !path.isAbsolute(localDir)) throw new Error('Pasta de destino inválida.');
-    if (typeof filename !== 'string' || !filename || filename === '.' || filename === '..' || filename.includes('/') || filename.includes('\\')) {
-      throw new Error('Nome de arquivo inválido.');
+    if (typeof destinationRoot !== 'string' || !path.isAbsolute(destinationRoot)) {
+      throw new Error('Pasta de destino inválida.');
+    }
+    if (!Array.isArray(selectedPaths) || !selectedPaths.length) {
+      throw new Error('Nenhum item selecionado.');
     }
 
-    const safeRemotePath = normalizeAndroidPath(remotePath);
-    fs.mkdirSync(localDir, { recursive: true });
+    const safeRoot = normalizeAndroidPath(sourceRoot);
+    const safeSelected = selectedPaths.map(normalizeAndroidPath);
+    const policy = normalizePolicy(options.conflictPolicy || loadConfig().conflictPolicy);
 
-    const remoteFile = path.posix.join(safeRemotePath, filename);
-    tempPath = path.join(localDir, `.async_tmp_${crypto.randomUUID()}_${filename}`);
+    const { history, index } = getStores();
 
-    await runAdb(['-s', deviceId, 'pull', remoteFile, tempPath]);
-    const newHash = await hashFile(tempPath);
-
-    const existingFiles = fs.readdirSync(localDir).filter(file => !file.startsWith('.async_tmp_'));
-    for (const existing of existingFiles) {
-      const existingPath = path.join(localDir, existing);
-      try {
-        if (!fs.statSync(existingPath).isFile()) continue;
-        if (await hashFile(existingPath) === newHash) {
-          fs.unlinkSync(tempPath);
-          return { ok: true, action: 'skipped', reason: 'same_hash', filename: existing };
+    return await runSync(
+      { android, history, index },
+      {
+        deviceId,
+        sourceRoot: safeRoot,
+        selectedPaths: safeSelected,
+        destinationRoot,
+        conflictPolicy: policy
+      },
+      {
+        isCancelled: () => state.cancelled,
+        onProgress: progress => {
+          if (!event.sender.isDestroyed()) event.sender.send('sync:progress', progress);
         }
-      } catch (_) {}
-    }
-
-    let finalName = filename;
-    if (fs.existsSync(path.join(localDir, finalName))) {
-      finalName = getUniqueName(localDir, filename);
-    }
-
-    fs.renameSync(tempPath, path.join(localDir, finalName));
-    tempPath = null;
-
-    return {
-      ok: true,
-      action: finalName === filename ? 'copied' : 'copied_renamed',
-      filename: finalName,
-      original: filename
-    };
+      }
+    );
   } catch (error) {
-    if (tempPath && fs.existsSync(tempPath)) {
-      try { fs.unlinkSync(tempPath); } catch (_) {}
-    }
+    console.error('[A-Sync] Erro na sincronização:', error);
     return { ok: false, error: error.message };
+  } finally {
+    activeSync = null;
   }
+});
+
+ipcMain.handle('sync:cancel', () => {
+  if (!activeSync) return false;
+  activeSync.cancelled = true;
+  return true;
+});
+
+ipcMain.handle('history:get', (_, limit) => {
+  const safeLimit = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 1000) : 200;
+  return getStores().history.read({ limit: safeLimit });
 });

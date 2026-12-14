@@ -21,6 +21,8 @@ const el = {
   btnSaveSettings: $('#btn-save-settings'),
   settingsModal: $('#settings-modal'),
   settingOpenStorage: $('#setting-open-storage'),
+  settingConflictPolicy: $('#setting-conflict-policy'),
+  syncInfo: $('#sync-info'),
   breadcrumb: $('#breadcrumb'),
   fileList: $('#file-list'),
   browserFooter: $('#browser-footer'),
@@ -33,7 +35,9 @@ let currentDevice = null;
 let currentRemotePath = STORAGE_ROOT;
 let isSyncing = false;
 let isBrowsing = false;
-let settings = { openStorageOnConnect: true };
+let settings = { openStorageOnConnect: true, conflictPolicy: 'keep_both' };
+const selectedNames = new Set();
+let unsubscribeProgress = null;
 
 function log(message, type = '') {
   const entry = document.createElement('div');
@@ -56,6 +60,7 @@ function updateButtons() {
 
 function setEmptyBrowser(message) {
   el.fileList.replaceChildren();
+  selectedNames.clear();
   const empty = document.createElement('div');
   empty.className = 'file-empty';
   empty.textContent = message;
@@ -73,6 +78,24 @@ function formatSize(bytes) {
     unit++;
   }
   return `${value.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} ${units[unit]}`;
+}
+
+function formatDate(iso) {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  return date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+}
+
+function updateSyncLabel() {
+  if (isSyncing) return;
+  const count = selectedNames.size;
+  el.btnSync.textContent = count
+    ? `Sincronizar ${count} item(ns) selecionado(s)`
+    : 'Sincronizar arquivos da pasta atual';
+  el.syncInfo.textContent = count
+    ? 'Pastas selecionadas são copiadas com todas as subpastas, preservando a estrutura. Links simbólicos são ignorados.'
+    : 'Sem seleção, são copiados os arquivos desta pasta (sem subpastas). Marque itens para copiar pastas inteiras. Nenhum arquivo existente é sobrescrito.';
 }
 
 function joinRemotePath(parent, child) {
@@ -110,6 +133,8 @@ function renderBreadcrumb(remotePath) {
 
 function renderFiles(files) {
   el.fileList.replaceChildren();
+  selectedNames.clear();
+  updateSyncLabel();
 
   if (!files.length) {
     setEmptyBrowser('Esta pasta está vazia.');
@@ -117,10 +142,20 @@ function renderFiles(files) {
   }
 
   for (const file of files) {
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = `file-row${file.isDirectory ? ' directory' : ''}`;
-    row.disabled = file.isSymlink;
+    const row = document.createElement('div');
+    row.className = `file-row${file.isDirectory ? ' directory' : ''}${file.isSymlink ? ' disabled' : ''}`;
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'file-select';
+    checkbox.disabled = file.isSymlink;
+    checkbox.title = file.isSymlink ? 'Links simbólicos são ignorados' : 'Selecionar para sincronizar';
+    checkbox.addEventListener('click', event => event.stopPropagation());
+    checkbox.addEventListener('change', () => {
+      if (checkbox.checked) selectedNames.add(file.name);
+      else selectedNames.delete(file.name);
+      updateSyncLabel();
+    });
 
     const icon = document.createElement('span');
     icon.className = 'file-icon';
@@ -133,13 +168,13 @@ function renderFiles(files) {
 
     const date = document.createElement('span');
     date.className = 'file-date';
-    date.textContent = file.date || '—';
+    date.textContent = formatDate(file.date);
 
     const size = document.createElement('span');
     size.className = 'file-size';
     size.textContent = file.isDirectory ? 'Pasta' : formatSize(file.size);
 
-    row.append(icon, name, date, size);
+    row.append(checkbox, icon, name, date, size);
 
     if (file.isDirectory) {
       row.addEventListener('click', () => navigateAndroid(joinRemotePath(currentRemotePath, file.name)));
@@ -187,6 +222,7 @@ async function loadSettings() {
   try {
     settings = { ...settings, ...(await window.api.getSettings()) };
     el.settingOpenStorage.checked = settings.openStorageOnConnect !== false;
+    el.settingConflictPolicy.value = settings.conflictPolicy || 'keep_both';
   } catch (error) {
     log(`Não foi possível carregar configurações: ${error.message}`, 'warning');
   }
@@ -194,6 +230,7 @@ async function loadSettings() {
 
 function openSettings() {
   el.settingOpenStorage.checked = settings.openStorageOnConnect !== false;
+  el.settingConflictPolicy.value = settings.conflictPolicy || 'keep_both';
   el.settingsModal.classList.remove('hidden');
 }
 
@@ -204,7 +241,8 @@ function closeSettings() {
 async function saveSettings() {
   try {
     settings = await window.api.setSettings({
-      openStorageOnConnect: el.settingOpenStorage.checked
+      openStorageOnConnect: el.settingOpenStorage.checked,
+      conflictPolicy: el.settingConflictPolicy.value
     });
     closeSettings();
     log('Configurações salvas.', 'success');
@@ -279,68 +317,99 @@ async function selectFolder() {
   }
 }
 
+function describeOperation(op) {
+  const target = op.relativePath || op.sourcePath;
+
+  switch (op.action) {
+    case 'copied':
+      return [`${target}: copiado.`, 'success'];
+    case 'copied_renamed':
+      return [`${target}: já existia com conteúdo diferente; salvo como ${op.destinationPath}.`, 'success'];
+    case 'skipped_same_hash':
+      return [`${target}: conteúdo idêntico já existe no destino.`, 'warning'];
+    case 'skipped_conflict':
+      return [`${target}: conflito ignorado (original preservado).`, 'warning'];
+    case 'skipped_symlink':
+      return [`${target}: link simbólico ignorado.`, 'warning'];
+    case 'cancelled':
+      return [`${target}: conflito encontrado; operação cancelada.`, 'warning'];
+    case 'failed':
+      return [`${target}: erro — ${op.error}`, 'error'];
+    default:
+      return [`${target}: ${op.action || op.status}`, 'info'];
+  }
+}
+
 async function startSync() {
   if (!currentDevice || !el.localPath.value || isSyncing) return;
+
+  const sourceRoot = currentRemotePath;
+  const names = [...selectedNames];
+  let selectedPaths = names.map(name => joinRemotePath(sourceRoot, name));
 
   isSyncing = true;
   updateButtons();
   el.btnSync.textContent = 'Sincronizando...';
 
-  const remotePath = currentRemotePath;
-  const localDir = el.localPath.value;
-  let copied = 0;
-  let skipped = 0;
-  let renamed = 0;
-  let failed = 0;
+  unsubscribeProgress = window.api.onSyncProgress(progress => {
+    if (progress.type === 'plan') {
+      log(`${progress.total} arquivo(s) para processar.`, 'info');
+    } else if (progress.type === 'operation') {
+      const [message, type] = describeOperation(progress);
+      log(message, type);
+    } else if (progress.type === 'warning') {
+      log(progress.message, 'warning');
+    }
+  });
 
   try {
-    log(`Listando arquivos em ${remotePath}...`, 'info');
-    const listResult = await window.api.listFiles(currentDevice.id, remotePath);
+    if (!selectedPaths.length) {
+      // Sem seleção: arquivos regulares da pasta atual (comportamento anterior).
+      log(`Listando arquivos em ${sourceRoot}...`, 'info');
+      const listResult = await window.api.listFiles(currentDevice.id, sourceRoot);
 
-    if (!listResult.ok) {
-      log(`Erro ao listar arquivos: ${listResult.error}`, 'error');
-      return;
-    }
+      if (!listResult.ok) {
+        log(`Erro ao listar arquivos: ${listResult.error}`, 'error');
+        return;
+      }
 
-    const files = listResult.files.filter(file => !file.isDirectory && !file.isSymlink);
-    log(`Encontrados ${files.length} arquivo(s) nesta pasta`, 'info');
+      selectedPaths = listResult.files
+        .filter(file => !file.isDirectory && !file.isSymlink)
+        .map(file => joinRemotePath(sourceRoot, file.name));
 
-    if (!files.length) {
-      log('Nenhum arquivo para sincronizar nesta pasta.', 'warning');
-      return;
-    }
-
-    for (const file of files) {
-      log(`Copiando ${file.name}...`);
-      const result = await window.api.pullFile({
-        deviceId: currentDevice.id,
-        remotePath,
-        localDir,
-        filename: file.name
-      });
-
-      if (!result.ok) {
-        log(`Erro em ${file.name}: ${result.error}`, 'error');
-        failed++;
-      } else if (result.action === 'skipped') {
-        log(`${file.name}: conteúdo idêntico já existe (${result.filename}).`, 'warning');
-        skipped++;
-      } else if (result.action === 'copied_renamed') {
-        log(`${file.name}: copiado como ${result.filename}.`, 'success');
-        renamed++;
-        copied++;
-      } else {
-        log(`${file.name}: copiado.`, 'success');
-        copied++;
+      if (!selectedPaths.length) {
+        log('Nenhum arquivo para sincronizar nesta pasta.', 'warning');
+        return;
       }
     }
 
-    log(`Concluído: ${copied} copiado(s), ${renamed} renomeado(s), ${skipped} ignorado(s), ${failed} erro(s).`, 'info');
+    const result = await window.api.startSync({
+      deviceId: currentDevice.id,
+      sourceRoot,
+      selectedPaths,
+      destinationRoot: el.localPath.value,
+      conflictPolicy: settings.conflictPolicy
+    });
+
+    if (!result.ok) {
+      log(`Erro durante a sincronização: ${result.error}`, 'error');
+      return;
+    }
+
+    const s = result.summary;
+    log(
+      `${s.cancelled ? 'Interrompido' : 'Concluído'}: ${s.copied} copiado(s) ` +
+      `(${s.renamed} renomeado(s)), ${s.skipped} ignorado(s), ` +
+      `${s.symlinksIgnored} link(s) simbólico(s) ignorado(s), ${s.failed} erro(s).`,
+      s.failed ? 'warning' : 'info'
+    );
   } catch (error) {
     log(`Erro durante a sincronização: ${error.message}`, 'error');
   } finally {
+    if (unsubscribeProgress) unsubscribeProgress();
+    unsubscribeProgress = null;
     isSyncing = false;
-    el.btnSync.textContent = 'Sincronizar pasta atual';
+    updateSyncLabel();
     updateButtons();
   }
 }
@@ -375,6 +444,7 @@ el.settingsModal.addEventListener('click', event => {
 });
 
 (async function initialize() {
+  updateSyncLabel();
   await loadSettings();
   await refreshDevices();
   setInterval(refreshDevices, 8000);

@@ -83,10 +83,9 @@
         </div>
 
         <div class="sync-info" id="sync-info">
-          A sincronização copia os arquivos da pasta Android atualmente aberta. Subpastas não são percorridas nesta versão.
         </div>
         <div class="actions">
-          <button id="btn-sync" class="btn btn-primary" disabled>Sincronizar pasta atual</button>
+          <button id="btn-sync" class="btn btn-primary" disabled>Sincronizar</button>
         </div>
       </section>
 
@@ -116,6 +115,17 @@
             <input type="checkbox" id="setting-open-storage" checked />
             <span class="slider"></span>
           </label>
+        </div>
+        <div class="setting-item">
+          <div class="setting-text">
+            <strong>Quando o arquivo já existir com conteúdo diferente</strong>
+            <p>O arquivo existente nunca é substituído. Escolha o que fazer com o novo.</p>
+          </div>
+          <select id="setting-conflict-policy" class="select">
+            <option value="keep_both">Manter os dois (nova cópia com sufixo)</option>
+            <option value="skip">Ignorar o novo arquivo</option>
+            <option value="cancel">Cancelar a sincronização</option>
+          </select>
         </div>
       </div>
       <div class="modal-footer">

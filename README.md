@@ -39,16 +39,48 @@ chmod +x platform-tools/adb
 3. Desbloqueie o aparelho e aceite a autorização de depuração USB.
 4. No A-Sync, clique em atualizar dispositivos, se necessário.
 5. Navegue pelas pastas em **Armazenamento Android**. A raiz apresentada é `/sdcard`, normalmente correspondente a `/storage/emulated/0`.
-6. Escolha uma pasta local e clique em **Sincronizar pasta atual**.
+6. Escolha uma pasta local e clique em **Sincronizar**.
 
 A navegação e a sincronização trabalham com o armazenamento compartilhado do usuário. O Android pode restringir o acesso a diretórios privados de aplicativos, especialmente em `Android/data` e `Android/obb`, dependendo da versão do Android e do fabricante.
 
 ## Comportamento da sincronização
 
-- Copia os arquivos da pasta Android atualmente aberta.
-- Não percorre subpastas nesta versão.
-- Compara SHA-256 para evitar copiar novamente um arquivo com conteúdo idêntico já existente no destino.
-- Se já existir um arquivo com o mesmo nome, mas conteúdo diferente, salva uma cópia com sufixo para não sobrescrever o original.
+- **Seleção:** marque itens na lista. Pastas marcadas são copiadas recursivamente. Sem seleção, são copiados os arquivos da pasta aberta (sem subpastas).
+- **Nunca sobrescreve:** um arquivo existente nunca é substituído, truncado ou removido. A cópia é gravada com criação exclusiva (hard link / `COPYFILE_EXCL`), mesmo em condição de corrida.
+- **SHA-256 por caminho:** o arquivo é baixado para `.async_tmp/` no destino e comparado com o arquivo **no mesmo caminho relativo**. Hash igual: ignora. Hash diferente: aplica a política de conflito (Configurações): manter os dois (`nome_copy.ext`, `nome_copy_2.ext`...), ignorar ou cancelar.
+- **Estrutura preservada:** `Documents/contratos/a.pdf` vira `<destino>/Documents/contratos/a.pdf` (relativo à pasta aberta).
+- **Links simbólicos** nunca são seguidos nem copiados; são ignorados e registrados.
+- **Metadados:** tamanho, datas (criação/modificação/acesso, `null` quando o Android não informa) e SHA-256. A data de modificação original é preservada no arquivo copiado.
+
+### Dados do aplicativo (`userData`)
+
+| Arquivo | Conteúdo |
+|---|---|
+| `history/operations.jsonl` | Histórico de operações (JSON Lines; schema em `data/schemas/operation.schema.json`) |
+| `metadata/files.json` | Identidade de cada arquivo (`deviceId` + caminho original) e as versões (SHA-256) já vistas |
+
+O histórico de **operações** e o de **versões** são separados de propósito: copiar o mesmo conteúdo várias vezes não cria versões novas. Isso prepara o recurso de snapshots (futuro `snapshots/objects/<sha256>`), que ainda **não** está implementado.
+
+## Arquitetura
+
+```
+main.js / preload.js / src/        Electron (IPC e interface)
+core/                              Sem dependência de Electron ou DOM
+  android.js                       ADB: listagem, stat, pull, normalização de caminhos
+  file-metadata.js                 Metadados Android/locais
+  file-hash.js                     SHA-256 (stream)
+  conflict-manager.js              Política de conflitos e gravação exclusiva
+  copy-engine.js                   Orquestra a cópia
+  operation-history.js             Histórico JSONL
+  file-index.js                    Identidade + versões (base dos snapshots)
+tests/core.test.js                 npm test
+```
+
+## Testes
+
+```bash
+npm test
+```
 
 ## Gerar instalador
 

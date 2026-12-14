@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A-Sync operation event",
+  "description": "Uma linha de operations.jsonl. Cada operação gera um evento 'started' e um 'completed' com o mesmo operationId. Um 'started' sem 'completed' indica operação interrompida.",
+  "type": "object",
+  "required": ["schemaVersion", "operationId", "phase", "sessionId", "deviceId", "operation", "sourcePath", "startedAt"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "operationId": { "type": "string", "description": "UUID da operação" },
+    "sessionId": { "type": "string", "description": "UUID da sincronização (agrupa as operações de uma execução)" },
+    "deviceId": { "type": "string", "description": "Serial ADB do dispositivo" },
+    "phase": { "enum": ["started", "completed"] },
+    "operation": { "enum": ["copy", "skip", "conflict", "error"] },
+    "status": { "enum": ["started", "success", "skipped", "cancelled", "failed"] },
+    "action": {
+      "enum": [
+        "copied", "copied_renamed", "skipped_same_hash", "skipped_conflict",
+        "skipped_symlink", "skipped_unsupported", "cancelled", "failed"
+      ]
+    },
+    "reason": { "type": ["string", "null"] },
+    "conflict": { "type": "boolean" },
+    "sourcePath": { "type": "string", "description": "Caminho original no Android (identidade do arquivo)" },
+    "relativePath": { "type": "string", "description": "Caminho relativo à raiz selecionada" },
+    "destinationPath": { "type": "string", "description": "Caminho final da cópia no computador" },
+    "size": { "type": "integer" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "source": {
+      "type": "object",
+      "properties": {
+        "path": { "type": "string" },
+        "size": { "type": "integer" },
+        "createdAt": { "type": ["string", "null"], "format": "date-time" },
+        "modifiedAt": { "type": ["string", "null"], "format": "date-time" },
+        "accessedAt": { "type": ["string", "null"], "format": "date-time" }
+      }
+    },
+    "destination": {
+      "type": ["object", "null"],
+      "properties": {
+        "path": { "type": "string" },
+        "size": { "type": "integer" },
+        "modifiedAt": { "type": ["string", "null"], "format": "date-time" }
+      }
+    },
+    "startedAt": { "type": "string", "format": "date-time" },
+    "completedAt": { "type": "string", "format": "date-time" },
+    "error": { "type": "string" }
+  }
+}
